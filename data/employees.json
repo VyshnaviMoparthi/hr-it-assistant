@@ -1,6 +1,7 @@
 {
   "E101": {
     "name": "Asha Rao",
+    "role": "employee",
     "department": "Finance",
     "location": "Chicago",
     "hire_date": "2019-04-15",
@@ -10,11 +11,22 @@
   },
   "E102": {
     "name": "Ben Okafor",
+    "role": "employee",
     "department": "Engineering",
     "location": "Austin",
     "hire_date": "2024-09-02",
     "laptop_issued": "2024-09-02",
     "salary": 121000,
     "leave": {"entitled": 20, "carried_over": 0, "used": 4, "pending": 0}
+  },
+  "E103": {
+    "name": "Priya Shah",
+    "role": "hr_admin",
+    "department": "Human Resources",
+    "location": "Chicago",
+    "hire_date": "2021-06-01",
+    "laptop_issued": "2024-06-01",
+    "salary": 105000,
+    "leave": {"entitled": 20, "carried_over": 5, "used": 6, "pending": 0}
   }
 }

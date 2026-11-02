@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 
 # Set before importing, so a real .env can't send test traffic to Gemini or Langfuse.
 os.environ.update(GEMINI_API_KEY="", LANGFUSE_PUBLIC_KEY="", LANGFUSE_SECRET_KEY="")
@@ -13,6 +14,7 @@ from app import assistant
 
 ASHA = {"X-Employee-Id": "E101"}
 BEN = {"X-Employee-Id": "E102"}
+HR_ADMIN = {"X-Employee-Id": "E103"}
 LAPTOP = "it_policy#laptop-replacement"
 
 
@@ -29,7 +31,11 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("ASSISTANT_DB", str(tmp_path / "assistant.db"))
     monkeypatch.setenv("POLICY_CACHE", str(tmp_path / "embeddings.json"))
     monkeypatch.setattr(assistant.time, "sleep", lambda seconds: None)
-    monkeypatch.setattr(assistant.index, "vectors", None)
+    # Uploads write to a copy, so tests never change the real policies.
+    policies = tmp_path / "policies"
+    shutil.copytree(assistant.ROOT / "data" / "policies", policies)
+    monkeypatch.setenv("POLICY_DIR", str(policies))
+    monkeypatch.setattr(assistant, "index", assistant.PolicyIndex(assistant.load_policy_chunks()))
     assistant.conversations.clear()
 
 
@@ -69,6 +75,12 @@ def ask(client, message, headers=ASHA, conversation_id=None):
     )
     assert response.status_code == 200
     return response.json()
+
+
+def requests_of(client, headers, **params):
+    response = client.get("/requests", headers=headers, params=params)
+    assert response.status_code == 200
+    return response.json()["items"]
 
 
 def test_policy_question_is_answered_with_a_citation(client):
@@ -128,7 +140,7 @@ def test_unknown_topic_offers_a_request_without_opening_one(client, question):
     body = ask(client, question)
     assert body["outcome"] == "needs_request"
     assert body["citations"] == []
-    assert client.get("/requests", headers=ASHA).json() == []
+    assert requests_of(client, ASHA) == []
 
 
 def test_request_opens_after_yes_and_is_not_duplicated(client):
@@ -143,13 +155,13 @@ def test_request_opens_after_yes_and_is_not_duplicated(client):
     ask(client, "My new monitor is flickering, what is covered?", conversation_id="other")
     repeat = ask(client, "yes", conversation_id="other")
     assert repeat["request"]["already_open"] is True
-    assert len(client.get("/requests", headers=ASHA).json()) == 1
+    assert len(requests_of(client, ASHA)) == 1
 
 
 def test_requests_are_only_visible_to_their_owner(client):
     ask(client, "Please open a ticket: my badge stopped working")
-    assert len(client.get("/requests", headers=ASHA).json()) == 1
-    assert client.get("/requests", headers=BEN).json() == []
+    assert len(requests_of(client, ASHA)) == 1
+    assert requests_of(client, BEN) == []
 
 
 def test_conversation_is_private_to_the_employee(client):
@@ -226,7 +238,7 @@ def test_model_cannot_open_a_request_without_consent(client, script_model):
     )
     body = ask(client, "What is the parking reimbursement?")
     assert body["request"] is None
-    assert client.get("/requests", headers=ASHA).json() == []
+    assert requests_of(client, ASHA) == []
 
 
 def test_model_opens_request_when_asked(client, script_model):
@@ -375,6 +387,126 @@ def test_stream_reports_unexpected_errors(client, monkeypatch):
 def test_stream_requires_a_known_employee(client):
     response = client.post("/chat/stream", json={"message": "hi"})
     assert response.status_code == 401
+
+
+HOLIDAY_POLICY = """# Holiday Policy
+Effective: 2026-01-01
+Owner: HR
+
+## Public holidays
+The office is closed on 10 public holidays each year. The next one is Thanksgiving.
+"""
+
+
+def upload(client, headers, filename, content):
+    return client.post(
+        "/policies/upload",
+        headers=headers,
+        files={"file": (filename, content, "text/markdown")},
+    )
+
+
+def test_admin_upload_makes_a_policy_answerable(client):
+    assert ask(client, "when is the next holiday")["outcome"] == "needs_request"
+
+    response = upload(client, HR_ADMIN, "holiday_policy.md", HOLIDAY_POLICY)
+    assert response.status_code == 200
+    assert response.json() == {
+        "policy": "holiday_policy",
+        "replaced": False,
+        "sections": ["holiday_policy#public-holidays"],
+    }
+
+    body = ask(client, "when is the next holiday")
+    assert body["outcome"] == "answered"
+    assert [c["id"] for c in body["citations"]] == ["holiday_policy#public-holidays"]
+    listed = [p["id"] for p in client.get("/policies", headers=ASHA).json()]
+    assert "holiday_policy#public-holidays" in listed
+
+
+def test_upload_can_replace_a_policy_and_accepts_txt(client):
+    upload(client, HR_ADMIN, "holiday_policy.md", HOLIDAY_POLICY)
+    response = upload(client, HR_ADMIN, "Holiday_Policy.txt", HOLIDAY_POLICY.replace("10", "12"))
+    assert response.json()["replaced"] is True
+    assert "12 public holidays" in ask(client, "when is the next holiday")["answer"]
+
+
+def test_employees_cannot_upload_policies(client):
+    response = upload(client, ASHA, "holiday_policy.md", HOLIDAY_POLICY)
+    assert response.status_code == 403
+    assert ask(client, "when is the next holiday")["outcome"] == "needs_request"
+
+
+@pytest.mark.parametrize(
+    "filename, content, status",
+    [
+        ("holiday.pdf", HOLIDAY_POLICY, 400),
+        ("../escape.md", HOLIDAY_POLICY, 400),
+        ("holiday.md", "## Public holidays\nNo title or date.", 400),
+        ("holiday.md", HOLIDAY_POLICY.replace("2026-01-01", "2026-13-40"), 400),
+        ("holiday.md", "# Holiday Policy\nEffective: 2026-01-01\n", 400),
+        ("holiday.md", b"\xff\xfe not utf-8", 400),
+        ("holiday.md", HOLIDAY_POLICY + "x" * assistant.MAX_POLICY_BYTES, 413),
+    ],
+    ids=["wrong-type", "path-traversal", "no-header", "bad-date", "no-sections",
+         "not-utf8", "too-large"],
+)
+def test_invalid_uploads_are_rejected(client, filename, content, status):
+    response = upload(client, HR_ADMIN, filename, content)
+    assert response.status_code == status
+    assert sorted(p.name for p in assistant.policy_dir().iterdir()) == [
+        "it_policy.md", "leave_policy.md",
+    ]
+
+
+def open_requests(client, *summaries):
+    for summary in summaries:
+        assert ask(client, f"Please open a ticket: {summary}")["outcome"] == "request_opened"
+
+
+def test_requests_can_be_filtered_and_paginated(client):
+    open_requests(client, "laptop is broken", "payslip is wrong", "vpn will not connect")
+
+    everything = client.get("/requests", headers=ASHA).json()
+    assert everything["total"] == 3
+    assert [r["request_id"] for r in everything["items"]] == ["REQ-0001", "REQ-0002", "REQ-0003"]
+
+    assert [r["team"] for r in requests_of(client, ASHA, team="IT")] == ["IT", "IT"]
+    assert len(requests_of(client, ASHA, status="open")) == 3
+    assert requests_of(client, ASHA, status="closed") == []
+
+    page = client.get("/requests", headers=ASHA, params={"limit": 2, "offset": 2}).json()
+    assert page["total"] == 3 and page["limit"] == 2 and page["offset"] == 2
+    assert [r["request_id"] for r in page["items"]] == ["REQ-0003"]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"status": "pending"}, {"team": "Finance"}, {"limit": 0}, {"limit": 101}, {"offset": -1}],
+)
+def test_invalid_request_filters_are_rejected(client, params):
+    assert client.get("/requests", headers=ASHA, params=params).status_code == 422
+
+
+def test_get_request_by_id(client):
+    open_requests(client, "laptop is broken")
+    response = client.get("/requests/REQ-0001", headers=ASHA)
+    assert response.status_code == 200
+    assert response.json()["summary"] == "Please open a ticket: laptop is broken"
+    assert client.get("/requests/req-0001", headers=ASHA).status_code == 200
+
+
+@pytest.mark.parametrize("request_id", ["REQ-0002", "REQ-9999", "not-an-id"])
+def test_missing_request_returns_404(client, request_id):
+    open_requests(client, "laptop is broken")
+    response = client.get(f"/requests/{request_id}", headers=ASHA)
+    assert response.status_code == 404
+    assert response.json() == {"detail": f"Request {request_id} not found."}
+
+
+def test_other_employees_request_returns_404(client):
+    open_requests(client, "laptop is broken")
+    assert client.get("/requests/REQ-0001", headers=BEN).status_code == 404
 
 
 def test_chat_page_is_served(client):

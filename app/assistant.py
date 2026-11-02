@@ -21,11 +21,12 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 import httpx
 import numpy as np
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import HTMLResponse, StreamingResponse
 from langfuse import Langfuse
 from pydantic import BaseModel, Field
@@ -33,8 +34,7 @@ from pydantic import BaseModel, Field
 load_dotenv()
 logger = logging.getLogger("uvicorn.error")
 
-ROOT =Path(__file__).resolve().parent.parent
-POLICY_DIR = ROOT / "data" / "policies"
+ROOT = Path(__file__).resolve().parent.parent
 EMPLOYEES = json.loads((ROOT / "data" / "employees.json").read_text(encoding="utf-8"))
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -44,6 +44,9 @@ MAX_HISTORY_MESSAGES = 6
 TOP_K = 3
 MIN_KEYWORD_COVERAGE = 0.5
 TEAMS = ("HR", "IT")
+REQUEST_STATUSES = ("open", "closed")
+POLICY_ADMIN_ROLES = {"hr_admin", "it_admin"}
+MAX_POLICY_BYTES = 200_000
 THINKING = "Thinking"
 TOOL_STATUS = {
     "search_policies": "Searching policies",
@@ -267,23 +270,48 @@ def tokens(text: str) -> list[str]:
     return [SYNONYMS.get(word, word) for word in words if word not in STOPWORDS]
 
 
-def load_policy_chunks() -> list[dict]:
-    """Split each policy on its '## ' headings; a section is small enough to cite."""
+def policy_dir() -> Path:
+    return Path(os.environ.get("POLICY_DIR", ROOT / "data" / "policies"))
+
+
+def parse_policy(name: str, text: str) -> list[dict]:
+    """Split a policy on its '## ' headings; a section is small enough to cite.
+
+    Raises ValueError if the policy is missing its title, a valid effective
+    date, or any sections, so a bad upload never reaches the index.
+    """
+    header, *sections = re.split(r"(?m)^## ", text)
+    title = re.match(r"\s*# (.+)", header)
+    effective = re.search(r"(?m)^Effective: (\d{4}-\d{2}-\d{2})\s*$", header)
+    if not title or not effective:
+        raise ValueError("A policy needs a '# Title' line and an 'Effective: YYYY-MM-DD' line.")
+    date.fromisoformat(effective.group(1))
+
     chunks = []
-    for path in sorted(POLICY_DIR.glob("*.md")):
-        header, *sections = re.split(r"(?m)^## ", path.read_text(encoding="utf-8"))
-        title = header.splitlines()[0].lstrip("# ").strip()
-        effective = re.search(r"Effective: (\S+)", header).group(1)
-        for section in sections:
-            heading, _, body = section.partition("\n")
-            chunks.append(
-                {
-                    "id": f"{path.stem}#{re.sub(r'[^a-z]+', '-', heading.lower()).strip('-')}",
-                    "title": f"{title}: {heading.strip()}",
-                    "effective": effective,
-                    "text": body.strip(),
-                }
-            )
+    for section in sections:
+        heading, _, body = section.partition("\n")
+        if not heading.strip() or not body.strip():
+            continue
+        chunk_id = f"{name}#{re.sub(r'[^a-z0-9]+', '-', heading.lower()).strip('-')}"
+        if any(chunk["id"] == chunk_id for chunk in chunks):
+            raise ValueError(f"Section '{heading.strip()}' appears twice.")
+        chunks.append(
+            {
+                "id": chunk_id,
+                "title": f"{title.group(1).strip()}: {heading.strip()}",
+                "effective": effective.group(1),
+                "text": body.strip(),
+            }
+        )
+    if not chunks:
+        raise ValueError("A policy needs at least one '## Section' with text under it.")
+    return chunks
+
+
+def load_policy_chunks() -> list[dict]:
+    chunks = []
+    for path in sorted(policy_dir().glob("*.md")):
+        chunks += parse_policy(path.stem, path.read_text(encoding="utf-8"))
     return chunks
 
 
@@ -709,14 +737,104 @@ def chat_stream(body: ChatRequest, employee_id: str = Depends(current_employee))
     return StreamingResponse(events(), media_type="application/x-ndjson")
 
 
+def request_to_dict(row: sqlite3.Row) -> dict:
+    request = dict(row)
+    request["request_id"] = f"REQ-{request.pop('id'):04d}"
+    return request
+
+
 @api.get("/requests")
-def my_requests(employee_id: str = Depends(current_employee)):
+def my_requests(
+    status: Literal[REQUEST_STATUSES] | None = None,
+    team: Literal[TEAMS] | None = None,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    employee_id: str = Depends(current_employee),
+):
+    where, params = ["employee_id = ?"], [employee_id]
+    for column, value in (("status", status), ("team", team)):
+        if value:
+            where.append(f"{column} = ?")
+            params.append(value)
+    condition = " AND ".join(where)
+
     with closing(connect()) as conn:
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM support_requests WHERE {condition}", params
+        ).fetchone()[0]
         rows = conn.execute(
-            "SELECT * FROM support_requests WHERE employee_id = ? ORDER BY id",
-            (employee_id,),
+            f"SELECT * FROM support_requests WHERE {condition} ORDER BY id LIMIT ? OFFSET ?",
+            [*params, limit, offset],
         ).fetchall()
-    return [dict(row) for row in rows]
+    return {
+        "items": [request_to_dict(row) for row in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+@api.get("/requests/{request_id}")
+def get_request(request_id: str, employee_id: str = Depends(current_employee)):
+    # Someone else's request also gets 404, so IDs can't be probed for existence.
+    match = re.fullmatch(r"REQ-(\d+)", request_id.strip().upper())
+    row = None
+    if match:
+        with closing(connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM support_requests WHERE id = ? AND employee_id = ?",
+                (int(match.group(1)), employee_id),
+            ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Request {request_id} not found.")
+    return request_to_dict(row)
+
+
+@api.get("/policies")
+def list_policies(employee_id: str = Depends(current_employee)):
+    return [
+        {key: chunk[key] for key in ("id", "title", "effective")}
+        for chunk in index.chunks
+    ]
+
+
+@api.post("/policies/upload")
+async def upload_policy(
+    file: UploadFile = File(...), employee_id: str = Depends(current_employee)
+):
+    """Add or replace a policy document. Only HR and IT admins can do this,
+    because every employee's answers come from these documents."""
+    global index
+    if EMPLOYEES[employee_id].get("role") not in POLICY_ADMIN_ROLES:
+        raise HTTPException(status_code=403, detail="Only HR and IT admins can upload policies.")
+
+    # A strict whole-name match also rejects paths like '../x.md'.
+    valid_name = re.fullmatch(r"(?i)([a-z0-9_-]{1,50})\.(md|txt)", file.filename or "")
+    if not valid_name:
+        raise HTTPException(
+            status_code=400,
+            detail="Upload a .md or .txt file named with letters, numbers, '-' or '_'.",
+        )
+    name = valid_name.group(1).lower()
+    data = await file.read(MAX_POLICY_BYTES + 1)
+    if len(data) > MAX_POLICY_BYTES:
+        raise HTTPException(status_code=413, detail="Policy files must be 200 KB or smaller.")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400, detail="The file must be UTF-8 text.")
+    try:
+        chunks = parse_policy(name, text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    path = policy_dir() / f"{name}.md"
+    replaced = path.exists()
+    path.write_text(text, encoding="utf-8")
+    # The new index re-embeds lazily on the next search; its fingerprint changed.
+    index = PolicyIndex(load_policy_chunks())
+    logger.info("Policy %s uploaded by %s", name, pseudonym(employee_id))
+    return {"policy": name, "replaced": replaced, "sections": [chunk["id"] for chunk in chunks]}
 
 
 if __name__ == "__main__":

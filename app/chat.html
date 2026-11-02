@@ -5,13 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>HR and IT Assistant</title>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 680px; margin: 0 auto; padding: 16px; background: #f6f6f4; color: #222; }
-    header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; max-width: 1100px; margin: 0 auto; padding: 16px; background: #f6f6f4; color: #222; }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
     h1 { font-size: 20px; }
+    h2 { font-size: 15px; margin: 0 0 10px; }
+    .layout { display: grid; gap: 20px; }
+    @media (min-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr) 340px; align-items: start; } }
     #log { display: flex; flex-direction: column; gap: 10px; min-height: 320px; padding: 12px 0; }
     .msg { padding: 10px 12px; border-radius: 8px; max-width: 85%; white-space: pre-wrap; background: #fff; }
     .user { align-self: flex-end; background: #dcebff; }
-    .meta { margin-top: 6px; font-size: 12px; color: #666; }
+    .meta, .muted { font-size: 12px; color: #666; }
+    .meta { margin-top: 6px; }
     .thinking { display: flex; align-items: center; gap: 8px; color: #666; }
     .dots { display: inline-flex; gap: 4px; }
     .dots span { width: 6px; height: 6px; border-radius: 50%; background: #888; animation: bounce 1.2s infinite ease-in-out; }
@@ -20,8 +25,19 @@
     @keyframes bounce { 0%, 60%, 100% { transform: translateY(0); opacity: 0.4; } 30% { transform: translateY(-4px); opacity: 1; } }
     @media (prefers-reduced-motion: reduce) { .dots span { animation: none; } }
     form { display: flex; gap: 8px; }
-    input { flex: 1; min-width: 0; padding: 10px; font: inherit; }
-    button, select { padding: 10px; font: inherit; }
+    input, select, button { padding: 8px 10px; font: inherit; min-width: 0; }
+    #message { flex: 1; padding: 10px; }
+    aside { display: flex; flex-direction: column; gap: 16px; }
+    .card { background: #fff; border-radius: 8px; padding: 14px; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .row > input, .row > select { flex: 1; }
+    ul.items { list-style: none; padding: 0; margin: 10px 0; display: flex; flex-direction: column; gap: 8px; }
+    ul.items li { border-top: 1px solid #eee; padding-top: 8px; font-size: 14px; }
+    .tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: #eef1f5; margin-left: 4px; }
+    .result { margin-top: 10px; font-size: 14px; white-space: pre-wrap; }
+    .error { color: #b3261e; }
+    .ok { color: #1e6b34; }
+    details summary { cursor: pointer; }
   </style>
 </head>
 <body>
@@ -29,54 +45,219 @@
     <h1>HR and IT Assistant</h1>
     <label>Signed in as
       <select id="employee">
-        <option value="E101">Asha Rao</option>
-        <option value="E102">Ben Okafor</option>
+        <option value="E101" data-role="employee">Asha Rao</option>
+        <option value="E102" data-role="employee">Ben Okafor</option>
+        <option value="E103" data-role="hr_admin">Priya Shah (HR admin)</option>
       </select>
     </label>
   </header>
-  <div id="log"></div>
-  <form id="form">
-    <input id="message" maxlength="1000" autocomplete="off" required
-           placeholder="How many leave days do I have left?">
-    <button id="send" type="submit">Send</button>
-  </form>
+
+  <div class="layout">
+    <main>
+      <div id="log"></div>
+      <form id="form">
+        <input id="message" maxlength="1000" autocomplete="off" required
+               placeholder="How many leave days do I have left?">
+        <button id="send" type="submit">Send</button>
+      </form>
+    </main>
+
+    <aside>
+      <section class="card">
+        <h2>My requests</h2>
+        <div class="row">
+          <select id="status-filter" aria-label="Status">
+            <option value="">Any status</option>
+            <option value="open">Open</option>
+            <option value="closed">Closed</option>
+          </select>
+          <select id="team-filter" aria-label="Team">
+            <option value="">Any team</option>
+            <option value="HR">HR</option>
+            <option value="IT">IT</option>
+          </select>
+        </div>
+        <ul class="items" id="requests"></ul>
+        <div class="row">
+          <button id="prev" type="button">Previous</button>
+          <span class="muted" id="page-info"></span>
+          <button id="next" type="button">Next</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Find a request</h2>
+        <form id="lookup">
+          <input id="lookup-id" placeholder="REQ-0001" required aria-label="Request ID">
+          <button type="submit">Find</button>
+        </form>
+        <div class="result" id="lookup-result"></div>
+      </section>
+
+      <section class="card" id="upload-card" hidden>
+        <h2>Upload a policy</h2>
+        <p class="muted">A .md or .txt file with a <code># Title</code>, an
+          <code>Effective: YYYY-MM-DD</code> line and <code>## Section</code> headings.
+          A file with the same name replaces the old policy.</p>
+        <form id="upload">
+          <input id="upload-file" type="file" accept=".md,.txt" required aria-label="Policy file">
+          <button type="submit">Upload</button>
+        </form>
+        <div class="result" id="upload-result"></div>
+      </section>
+
+      <section class="card">
+        <details id="policies-card">
+          <summary><strong>Policies the assistant can cite</strong> <span class="muted" id="policy-count"></span></summary>
+          <ul class="items" id="policies"></ul>
+        </details>
+      </section>
+    </aside>
+  </div>
+
   <script>
+    const PAGE_SIZE = 5;
     const log = document.getElementById("log");
     const employee = document.getElementById("employee");
     const message = document.getElementById("message");
     const send = document.getElementById("send");
+    const statusFilter = document.getElementById("status-filter");
+    const teamFilter = document.getElementById("team-filter");
     let conversationId = null;
+    let offset = 0;
 
-    employee.addEventListener("change", () => {
-      conversationId = null;
-      log.replaceChildren();
+    function el(tag, text, className) {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      if (className) node.className = className;
+      return node;
+    }
+
+    // Every call sends the signed-in employee; the server decides what they can see.
+    async function api(path, options = {}) {
+      const response = await fetch(path, {
+        ...options,
+        headers: { ...(options.headers || {}), "X-Employee-Id": employee.value },
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const detail = typeof data.detail === "string" ? data.detail : "That input isn't valid.";
+        throw new Error(detail);
+      }
+      return data;
+    }
+
+    function showResult(node, text, ok) {
+      node.textContent = text;
+      node.className = "result " + (ok ? "ok" : "error");
+    }
+
+    // --- Requests ---
+    async function loadRequests() {
+      const list = document.getElementById("requests");
+      const forEmployee = employee.value;
+      const params = new URLSearchParams({ limit: PAGE_SIZE, offset });
+      if (statusFilter.value) params.set("status", statusFilter.value);
+      if (teamFilter.value) params.set("team", teamFilter.value);
+      try {
+        const page = await api(`/requests?${params}`);
+        if (forEmployee !== employee.value) return;  // user switched while loading
+        list.replaceChildren(...page.items.map((r) => {
+          const item = el("li");
+          const title = el("div");
+          title.append(el("strong", r.request_id), el("span", r.team, "tag"), el("span", r.status, "tag"));
+          item.append(title, el("div", r.summary), el("div", new Date(r.created_at).toLocaleString(), "muted"));
+          return item;
+        }));
+        if (!page.items.length) list.append(el("li", "No requests yet.", "muted"));
+        const first = page.total ? page.offset + 1 : 0;
+        const last = page.offset + page.items.length;
+        document.getElementById("page-info").textContent = `${first}–${last} of ${page.total}`;
+        document.getElementById("prev").disabled = page.offset === 0;
+        document.getElementById("next").disabled = last >= page.total;
+      } catch (error) {
+        list.replaceChildren(el("li", error.message, "error"));
+      }
+    }
+
+    function reloadFromFirstPage() {
+      offset = 0;
+      loadRequests();
+    }
+
+    statusFilter.addEventListener("change", reloadFromFirstPage);
+    teamFilter.addEventListener("change", reloadFromFirstPage);
+    document.getElementById("prev").addEventListener("click", () => {
+      offset = Math.max(0, offset - PAGE_SIZE);
+      loadRequests();
+    });
+    document.getElementById("next").addEventListener("click", () => {
+      offset += PAGE_SIZE;
+      loadRequests();
     });
 
-    function addMessage(text, role, meta) {
-      const bubble = document.createElement("div");
-      bubble.className = "msg " + role;
-      bubble.textContent = text;
-      if (meta) {
-        const line = document.createElement("div");
-        line.className = "meta";
-        line.textContent = meta;
-        bubble.append(line);
+    document.getElementById("lookup").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const result = document.getElementById("lookup-result");
+      const id = document.getElementById("lookup-id").value.trim();
+      try {
+        const r = await api(`/requests/${encodeURIComponent(id)}`);
+        showResult(result, `${r.request_id} · ${r.team} · ${r.status}\n${r.summary}`, true);
+      } catch (error) {
+        showResult(result, error.message, false);
       }
+    });
+
+    // --- Policies ---
+    async function loadPolicies() {
+      const list = document.getElementById("policies");
+      try {
+        const sections = await api("/policies");
+        document.getElementById("policy-count").textContent = `(${sections.length} sections)`;
+        list.replaceChildren(...sections.map((s) => {
+          const item = el("li", s.title);
+          item.append(el("div", `effective ${s.effective}`, "muted"));
+          return item;
+        }));
+      } catch (error) {
+        list.replaceChildren(el("li", error.message, "error"));
+      }
+    }
+
+    document.getElementById("upload").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const result = document.getElementById("upload-result");
+      const input = document.getElementById("upload-file");
+      const body = new FormData();
+      body.append("file", input.files[0]);
+      try {
+        const data = await api("/policies/upload", { method: "POST", body });
+        const action = data.replaced ? "Replaced" : "Added";
+        showResult(result, `${action} ${data.policy} with ${data.sections.length} section(s).`, true);
+        input.value = "";
+        loadPolicies();
+        document.getElementById("policies-card").open = true;
+      } catch (error) {
+        showResult(result, error.message, false);
+      }
+    });
+
+    // --- Chat ---
+    function addMessage(text, role, meta) {
+      const bubble = el("div", text, "msg " + role);
+      if (meta) bubble.append(el("div", meta, "meta"));
       log.append(bubble);
-      bubble.scrollIntoView();
+      bubble.scrollIntoView({ block: "nearest" });
     }
 
     function addThinking() {
-      const bubble = document.createElement("div");
-      bubble.className = "msg bot thinking";
-      const label = document.createElement("span");
-      label.textContent = "Thinking";
-      const dots = document.createElement("span");
-      dots.className = "dots";
-      dots.append(...[1, 2, 3].map(() => document.createElement("span")));
+      const bubble = el("div", undefined, "msg bot thinking");
+      const label = el("span", "Thinking");
+      const dots = el("span", undefined, "dots");
+      dots.append(el("span"), el("span"), el("span"));
       bubble.append(label, dots);
       log.append(bubble);
-      bubble.scrollIntoView();
+      bubble.scrollIntoView({ block: "nearest" });
       return { bubble, label };
     }
 
@@ -86,6 +267,7 @@
       if (data.used_employee_record) sources.push("Your employee record");
       const meta = [sources.join("; "), `mode: ${data.mode}`].filter(Boolean).join(" · ");
       addMessage(data.answer, "bot", meta);
+      if (data.outcome === "request_opened") reloadFromFirstPage();
     }
 
     // The server sends one JSON object per line; a chunk can end mid-line.
@@ -138,6 +320,22 @@
         message.focus();
       }
     });
+
+    // --- Switching users ---
+    function onEmployeeChange() {
+      conversationId = null;
+      log.replaceChildren();
+      document.getElementById("lookup-result").textContent = "";
+      document.getElementById("upload-result").textContent = "";
+      // Hiding the panel is for convenience; the server still returns 403 to employees.
+      const role = employee.selectedOptions[0].dataset.role;
+      document.getElementById("upload-card").hidden = !["hr_admin", "it_admin"].includes(role);
+      reloadFromFirstPage();
+    }
+
+    employee.addEventListener("change", onEmployeeChange);
+    onEmployeeChange();
+    loadPolicies();
   </script>
 </body>
 </html>

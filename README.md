@@ -137,6 +137,23 @@ curl -X POST http://127.0.0.1:8000/chat -H "Content-Type: application/json" \
 - **Tuning search:** `python -m app.assistant "laptop replacement?" "parking rules?"` prints
   similarity scores. Use them to set `MIN_SIMILARITY`.
 
+### Endpoints
+
+| Endpoint | What it does |
+|---|---|
+| `POST /chat`, `POST /chat/stream` | Ask a question; the stream version sends progress first |
+| `GET /requests?status=&team=&limit=20&offset=0` | Your support requests, filtered and paginated |
+| `GET /requests/{id}` | One of your requests, e.g. `REQ-0001`; 404 if missing or not yours |
+| `GET /policies` | Policy sections the assistant can cite |
+| `POST /policies/upload` | Add or replace a `.md`/`.txt` policy (HR and IT admins only) |
+
+```bash
+curl -H "X-Employee-Id: E103" -F "file=@holiday_policy.md" http://127.0.0.1:8000/policies/upload
+```
+
+A policy needs a `# Title` line, an `Effective: YYYY-MM-DD` line, and `## Section`
+headings; each section becomes a citable chunk.
+
 Run the tests with `python -m pytest`. They never call Gemini or Langfuse.
 
 `X-Employee-Id` stands in for single sign-on, and the policies and employee records in
