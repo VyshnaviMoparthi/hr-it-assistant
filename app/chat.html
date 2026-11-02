@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HR and IT Assistant</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 680px; margin: 0 auto; padding: 16px; background: #f6f6f4; color: #222; }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    h1 { font-size: 20px; }
+    #log { display: flex; flex-direction: column; gap: 10px; min-height: 320px; padding: 12px 0; }
+    .msg { padding: 10px 12px; border-radius: 8px; max-width: 85%; white-space: pre-wrap; background: #fff; }
+    .user { align-self: flex-end; background: #dcebff; }
+    .meta { margin-top: 6px; font-size: 12px; color: #666; }
+    .thinking { display: flex; align-items: center; gap: 8px; color: #666; }
+    .dots { display: inline-flex; gap: 4px; }
+    .dots span { width: 6px; height: 6px; border-radius: 50%; background: #888; animation: bounce 1.2s infinite ease-in-out; }
+    .dots span:nth-child(2) { animation-delay: 0.15s; }
+    .dots span:nth-child(3) { animation-delay: 0.3s; }
+    @keyframes bounce { 0%, 60%, 100% { transform: translateY(0); opacity: 0.4; } 30% { transform: translateY(-4px); opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .dots span { animation: none; } }
+    form { display: flex; gap: 8px; }
+    input { flex: 1; min-width: 0; padding: 10px; font: inherit; }
+    button, select { padding: 10px; font: inherit; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>HR and IT Assistant</h1>
+    <label>Signed in as
+      <select id="employee">
+        <option value="E101">Asha Rao</option>
+        <option value="E102">Ben Okafor</option>
+      </select>
+    </label>
+  </header>
+  <div id="log"></div>
+  <form id="form">
+    <input id="message" maxlength="1000" autocomplete="off" required
+           placeholder="How many leave days do I have left?">
+    <button id="send" type="submit">Send</button>
+  </form>
+  <script>
+    const log = document.getElementById("log");
+    const employee = document.getElementById("employee");
+    const message = document.getElementById("message");
+    const send = document.getElementById("send");
+    let conversationId = null;
+
+    employee.addEventListener("change", () => {
+      conversationId = null;
+      log.replaceChildren();
+    });
+
+    function addMessage(text, role, meta) {
+      const bubble = document.createElement("div");
+      bubble.className = "msg " + role;
+      bubble.textContent = text;
+      if (meta) {
+        const line = document.createElement("div");
+        line.className = "meta";
+        line.textContent = meta;
+        bubble.append(line);
+      }
+      log.append(bubble);
+      bubble.scrollIntoView();
+    }
+
+    function addThinking() {
+      const bubble = document.createElement("div");
+      bubble.className = "msg bot thinking";
+      const label = document.createElement("span");
+      label.textContent = "Thinking";
+      const dots = document.createElement("span");
+      dots.className = "dots";
+      dots.append(...[1, 2, 3].map(() => document.createElement("span")));
+      bubble.append(label, dots);
+      log.append(bubble);
+      bubble.scrollIntoView();
+      return { bubble, label };
+    }
+
+    function showAnswer(data) {
+      conversationId = data.conversation_id;
+      const sources = data.citations.map((c) => `${c.title} (effective ${c.effective})`);
+      if (data.used_employee_record) sources.push("Your employee record");
+      const meta = [sources.join("; "), `mode: ${data.mode}`].filter(Boolean).join(" · ");
+      addMessage(data.answer, "bot", meta);
+    }
+
+    // The server sends one JSON object per line; a chunk can end mid-line.
+    async function readUpdates(response, onUpdate) {
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        buffer += value;
+        const lines = buffer.split("\n");
+        buffer = lines.pop();
+        lines.filter(Boolean).forEach((line) => onUpdate(JSON.parse(line)));
+      }
+    }
+
+    document.getElementById("form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const text = message.value.trim();
+      if (!text || send.disabled) return;
+      message.value = "";
+      send.disabled = true;
+      addMessage(text, "user");
+      const thinking = addThinking();
+      let finished = false;
+      try {
+        const response = await fetch("/chat/stream", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Employee-Id": employee.value },
+          body: JSON.stringify({ message: text, conversation_id: conversationId }),
+        });
+        if (!response.ok) throw new Error(response.status);
+        await readUpdates(response, (update) => {
+          if (update.type === "status") {
+            thinking.label.textContent = update.status;
+          } else if (update.type === "answer") {
+            finished = true;
+            thinking.bubble.remove();
+            showAnswer(update.result);
+          } else {
+            throw new Error("server error");
+          }
+        });
+        if (!finished) throw new Error("no answer received");
+      } catch (error) {
+        thinking.bubble.remove();
+        addMessage(`Something went wrong (${error.message}). Please try again.`, "bot");
+      } finally {
+        send.disabled = false;
+        message.focus();
+      }
+    });
+  </script>
+</body>
+</html>

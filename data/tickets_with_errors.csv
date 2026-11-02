@@ -1,0 +1,6 @@
+ticket_id,customer_id,customer_name,created_at,channel,status,subject,description
+TCK-3001,CUST-118,Northwind Traders,2026-10-30T10:00:00,email,open,Valid ticket,This row is fine.
+,CUST-118,Northwind Traders,2026-10-30T10:05:00,email,open,Missing ID,This row has no ticket_id.
+TCK-3003,CUST-118,Northwind Traders,30/10/2026,email,open,Bad date,This row has an invalid date.
+TCK-3004,CUST-118,Northwind Traders,2026-10-30T10:15:00,email,pending,Bad status,This row has an invalid status.
+TCK-3001,CUST-118,Northwind Traders,2026-10-30T10:20:00,email,open,Duplicate ID,This row repeats an ID from earlier in the file.

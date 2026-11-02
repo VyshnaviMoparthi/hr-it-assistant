@@ -1,0 +1,20 @@
+{
+  "E101": {
+    "name": "Asha Rao",
+    "department": "Finance",
+    "location": "Chicago",
+    "hire_date": "2019-04-15",
+    "laptop_issued": "2023-02-10",
+    "salary": 98000,
+    "leave": {"entitled": 25, "carried_over": 3, "used": 8, "pending": 2}
+  },
+  "E102": {
+    "name": "Ben Okafor",
+    "department": "Engineering",
+    "location": "Austin",
+    "hire_date": "2024-09-02",
+    "laptop_issued": "2024-09-02",
+    "salary": 121000,
+    "leave": {"entitled": 20, "carried_over": 0, "used": 4, "pending": 0}
+  }
+}
